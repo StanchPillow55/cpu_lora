@@ -16,7 +16,7 @@ def run_test(test_script, description):
     
     try:
         result = subprocess.run(
-            ["python3", test_script],
+            [sys.executable, test_script],
             capture_output=True,
             text=True,
             check=True
@@ -28,6 +28,7 @@ def run_test(test_script, description):
         
     except subprocess.CalledProcessError as e:
         print(f"❌ {description} FAILED")
+        print(f"Output: {e.stdout}")
         print(f"Error output: {e.stderr}")
         return False
     except FileNotFoundError:
@@ -37,6 +38,7 @@ def run_test(test_script, description):
 def check_prerequisites():
     """Check if all test files exist."""
     required_files = [
+        "test_quantized_lora.py",
         "lora_setup_smoke_test.py",
         "training_smoke_test.py", 
         "evaluation_smoke_test.py",
@@ -77,6 +79,9 @@ def main():
     else:
         print("📊 Dataset already exists. Skipping generation test.")
         test_results["Dataset Generation"] = True
+    
+    # Offline unit tests (tiny random model)
+    test_results["Quantized LoRA Units"] = run_test("test_quantized_lora.py", "Quantized LoRA Unit Tests")
     
     # Test 2: LoRA Setup
     test_results["LoRA Setup"] = run_test("lora_setup_smoke_test.py", "LoRA Setup Smoke Test")

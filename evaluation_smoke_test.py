@@ -4,53 +4,34 @@ Evaluation Smoke Test
 Isolate and verify evaluation setup without needing a trained adapter
 """
 
+import sys
+
 import torch
-import os
-from transformers import AutoModelForCausalLM, AutoTokenizer
-from peft import get_peft_model, LoraConfig, TaskType
+
+from quantized_lora import QuantizedLoraConfig, add_lora, load_base_model, load_tokenizer
 
 def run_evaluation_smoke_test():
     """Run a minimal evaluation smoke test."""
     print("🔄 Running evaluation smoke test...")
     
-    model_name = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+    config = QuantizedLoraConfig()
     
     try:
         # Load model and tokenizer
         print("   Loading model and tokenizer...")
-        tokenizer = AutoTokenizer.from_pretrained(model_name)
-        if tokenizer.pad_token is None:
-            tokenizer.pad_token = tokenizer.eos_token
-            
-        model = AutoModelForCausalLM.from_pretrained(
-            model_name,
-            torch_dtype=torch.float32,
-            device_map="cpu",
-            low_cpu_mem_usage=True
-        )
-        
-        # Create a simple LoRA model for testing
-        print("   Creating LoRA model for testing...")
-        lora_config = LoraConfig(
-            r=8,
-            lora_alpha=16,
-            target_modules=["q_proj", "v_proj"],
-            lora_dropout=0.05,
-            bias="none",
-            task_type=TaskType.CAUSAL_LM
-        )
-        
-        lora_model = get_peft_model(model, lora_config)
+        tokenizer = load_tokenizer(config.model_name)
+        model = add_lora(load_base_model(config), config)
+        model.eval()
         
         # Test text generation
         print("   Testing text generation...")
-        test_prompt = "Question: What is renewable energy?\\nAnswer:"
-        inputs = tokenizer.encode(test_prompt, return_tensors="pt")
+        test_prompt = "Question: What is renewable energy?\nAnswer:"
+        inputs = tokenizer(test_prompt, return_tensors="pt")
         
         with torch.no_grad():
             outputs = model.generate(
-                inputs,
-                max_length=inputs.shape[1] + 20,  # Short generation
+                **inputs,
+                max_new_tokens=20,  # Short generation
                 num_return_sequences=1,
                 temperature=0.7,
                 do_sample=True,
@@ -88,6 +69,7 @@ def run_evaluation_smoke_test():
 
 if __name__ == "__main__":
     if run_evaluation_smoke_test():
-        print("\\n🎉 Evaluation smoke test passed!")
+        print("\n🎉 Evaluation smoke test passed!")
     else:
-        print("\\n❌ Evaluation smoke test failed!")
+        print("\n❌ Evaluation smoke test failed!")
+        sys.exit(1)

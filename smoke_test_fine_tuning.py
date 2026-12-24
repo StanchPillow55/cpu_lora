@@ -4,14 +4,7 @@ Smoke Test for LoRA Adapter Fine-Tuning
 CPU-only, using renewable_energy_dataset.json (~5k examples)
 """
 
-import torch
-from transformers import (
-    AutoTokenizer,
-    Trainer,
-    TrainingArguments,
-    DataCollatorForLanguageModeling
-)
-from datasets import load_dataset
+from transformers import DataCollatorForSeq2Seq, Trainer, TrainingArguments
 from lora_adapter_setup import LoRAAdapterSetup
 
 
@@ -26,10 +19,7 @@ def main():
     tokenized_dataset = lora_setup.prepare_dataset()
     
     # Define data collator for language modeling
-    data_collator = DataCollatorForLanguageModeling(
-        tokenizer=lora_setup.tokenizer,
-        mlm=False
-    )
+    data_collator = DataCollatorForSeq2Seq(lora_setup.tokenizer)
     
     # Define training arguments
     training_args = TrainingArguments(
