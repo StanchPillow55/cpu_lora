@@ -4,30 +4,51 @@ LoRA Adapter Setup for CPU-Optimized Fine-Tuning
 TinyLlama-1.1B with rank=8, alpha=16, CPU-only
 """
 
-import torch
 import transformers
 from packaging import version
 assert version.parse(transformers.__version__) >= version.parse("4.8.0"), "This script requires transformers >= 4.8.0"
-from transformers import (
-    AutoModelForCausalLM,
-    AutoTokenizer,
-    TrainingArguments,
-    Trainer,
-    DataCollatorForLanguageModeling
-)
-from peft import (
-    get_peft_model,
-    LoraConfig,
-    TaskType,
-    PeftModel
-)
+from peft import PeftModel
+import argparse
 import json
 from datasets import Dataset
-from typing import Dict, List
 import os
 
+from quantized_lora import (
+    DEFAULT_MODEL,
+    QuantizedLoraConfig,
+    add_lora,
+    add_model_arguments,
+    load_base_model,
+    load_tokenizer,
+    model_memory_bytes,
+)
+
+def tokenize_dataset(data, tokenizer, max_length: int = 512) -> Dataset:
+    """Tokenize Alpaca-style records for causal LM training.
+
+    Rows are left unpadded; pad them per batch with DataCollatorForSeq2Seq, which
+    masks padding but keeps the end-of-sequence label. (TinyLlama uses the same
+    token for both, so masking by token id would hide every end of answer.)
+    """
+    dataset = Dataset.from_list(data)
+
+    def tokenize_function(examples):
+        texts = [
+            f"Question: {instruction}\nAnswer: {output}{tokenizer.eos_token}"
+            for instruction, output in zip(examples["instruction"], examples["output"])
+        ]
+        tokenized = tokenizer(texts, truncation=True, max_length=max_length)
+        return {
+            "input_ids": tokenized["input_ids"],
+            "attention_mask": tokenized["attention_mask"],
+            "labels": [list(ids) for ids in tokenized["input_ids"]],
+        }
+
+    return dataset.map(tokenize_function, batched=True, remove_columns=dataset.column_names)
+
 class LoRAAdapterSetup:
-    def __init__(self, model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"):
+    def __init__(self, model_name: str = DEFAULT_MODEL, quantization: str = "nf4"):
+        self.config = QuantizedLoraConfig(model_name=model_name, quantization=quantization)
         self.model_name = model_name
         self.device = "cpu"
         self.model = None
@@ -38,42 +59,19 @@ class LoRAAdapterSetup:
         """Load the base model and tokenizer."""
         print(f"🔄 Loading model: {self.model_name}")
         
-        # Load tokenizer
-        self.tokenizer = AutoTokenizer.from_pretrained(self.model_name)
+        self.tokenizer = load_tokenizer(self.model_name)
+        self.model = load_base_model(self.config)
         
-        # Add padding token if it doesn't exist
-        if self.tokenizer.pad_token is None:
-            self.tokenizer.pad_token = self.tokenizer.eos_token
-            
-        # Load model with CPU-optimized settings
-        self.model = AutoModelForCausalLM.from_pretrained(
-            self.model_name,
-            torch_dtype=torch.float32,  # Use float32 for CPU
-            device_map=self.device,
-            low_cpu_mem_usage=True
-        )
-        
+        print(f"   Base weights: {self.config.quantization}, "
+              f"{model_memory_bytes(self.model) / 1e9:.2f} GB")
         print(f"✅ Model loaded successfully on {self.device}")
         
     def configure_lora(self):
         """Configure LoRA adapter with specified parameters."""
         print("🔧 Configuring LoRA adapter...")
         
-        # LoRA configuration
-        lora_config = LoraConfig(
-            r=8,                              # LoRA rank
-            lora_alpha=16,                    # LoRA alpha
-            target_modules=["q_proj", "v_proj"],  # Target attention modules
-            lora_dropout=0.05,                # Dropout rate
-            bias="none",                      # No bias training
-            task_type=TaskType.CAUSAL_LM,     # Causal language modeling
-        )
-        
-        # Apply LoRA to the model
-        self.peft_model = get_peft_model(self.model, lora_config)
-        
-        # Print trainable parameters
-        self.peft_model.print_trainable_parameters()
+        lora_config = self.config.lora_config()
+        self.peft_model = add_lora(self.model, self.config)
         
         print("✅ LoRA adapter configured successfully")
         return lora_config
@@ -86,36 +84,7 @@ class LoRAAdapterSetup:
         with open(dataset_path, 'r') as f:
             data = json.load(f)
             
-        # Convert to Hugging Face dataset format
-        dataset = Dataset.from_list(data)
-        
-        def tokenize_function(examples):
-            # Combine instruction and output for causal LM
-            texts = []
-            for instruction, output in zip(examples['instruction'], examples['output']):
-                text = f"Question: {instruction}\nAnswer: {output}{self.tokenizer.eos_token}"
-                texts.append(text)
-                
-            # Tokenize
-            tokenized = self.tokenizer(
-                texts,
-                truncation=True,
-                padding=True,
-                max_length=512,
-                return_tensors="pt"
-            )
-            
-            # For causal LM, labels are the same as input_ids
-            tokenized["labels"] = tokenized["input_ids"].clone()
-            
-            return tokenized
-            
-        # Apply tokenization
-        tokenized_dataset = dataset.map(
-            tokenize_function,
-            batched=True,
-            remove_columns=dataset.column_names
-        )
+        tokenized_dataset = tokenize_dataset(data, self.tokenizer)
         
         print(f"✅ Dataset prepared: {len(tokenized_dataset)} examples")
         return tokenized_dataset
@@ -149,8 +118,13 @@ def main():
     print("🚀 LoRA Adapter Setup for CPU-Optimized Fine-Tuning")
     print("=" * 55)
     
+    parser = argparse.ArgumentParser(description="Create an untrained LoRA adapter")
+    add_model_arguments(parser)
+    parser.add_argument("--output-dir", default="./initial_lora_adapter")
+    args = parser.parse_args()
+    
     # Initialize setup
-    lora_setup = LoRAAdapterSetup()
+    lora_setup = LoRAAdapterSetup(args.model, args.quantization)
     
     # Load model and tokenizer
     lora_setup.load_model_and_tokenizer()
@@ -167,7 +141,7 @@ def main():
     print(f"  - Task type: {lora_config.task_type}")
     
     # Save initial adapter
-    lora_setup.save_adapter("./initial_lora_adapter")
+    lora_setup.save_adapter(args.output_dir)
     
     print("\n✅ LoRA setup complete!")
     print("🎯 Ready for training with the configured adapter.")
