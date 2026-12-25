@@ -4,26 +4,20 @@ LoRA Adapter Setup Smoke Test
 Isolate and verify LoRA configuration and loading
 """
 
-import torch
-from transformers import AutoTokenizer, AutoModelForCausalLM
-from peft import get_peft_model, LoraConfig, TaskType
+import sys
+
+from quantized_lora import QuantizedLoraConfig, add_lora, load_base_model, load_tokenizer
 
 def run_lora_smoke_test():
     """Run smoke test for LoRA setup."""
     print("🔄 Running LoRA setup smoke test...")
     
-    # Test configuration
-    model_name = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+    config = QuantizedLoraConfig()
     
     # Load model and tokenizer
     try:
-        tokenizer = AutoTokenizer.from_pretrained(model_name)
-        model = AutoModelForCausalLM.from_pretrained(
-            model_name,
-            torch_dtype=torch.float32,
-            device_map="cpu",
-            low_cpu_mem_usage=True
-        )
+        load_tokenizer(config.model_name)
+        model = load_base_model(config)
         print("✅ Model and tokenizer loaded successfully")
     except Exception as e:
         print(f"❌ Error loading model or tokenizer: {e}")
@@ -31,16 +25,7 @@ def run_lora_smoke_test():
     
     # Configure LoRA adapter
     try:
-        lora_config = LoraConfig(
-            r=8,
-            lora_alpha=16,
-            target_modules=["q_proj", "v_proj"],
-            lora_dropout=0.05,
-            bias="none",
-            task_type=TaskType.CAUSAL_LM
-        )
-        lora_model = get_peft_model(model, lora_config)
-        lora_model.print_trainable_parameters()
+        lora_model = add_lora(model, config)
         print("✅ LoRA adapter configured successfully")
     except Exception as e:
         print(f"❌ Error configuring LoRA adapter: {e}")
@@ -61,4 +46,5 @@ if __name__ == "__main__":
         print("\n🎉 LoRA setup smoke test passed!")
     else:
         print("\n❌ LoRA setup smoke test failed!")
+        sys.exit(1)
 

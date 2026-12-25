@@ -16,17 +16,15 @@ from datetime import datetime
 def run_command(command, description):
     """Run a command and handle errors."""
     print(f"\n🔄 {description}")
-    print(f"Command: {command}")
+    print(f"Command: {' '.join(command)}")
     
     try:
-        result = subprocess.run(command, shell=True, check=True, capture_output=True, text=True)
+        subprocess.run([sys.executable, *command], check=True)
         print(f"✅ {description} completed successfully")
-        if result.stdout:
-            print(f"Output: {result.stdout[:200]}...")
         return True
     except subprocess.CalledProcessError as e:
         print(f"❌ {description} failed")
-        print(f"Error: {e.stderr}")
+        print(f"Exit code: {e.returncode}")
         return False
 
 def check_prerequisites():
@@ -35,6 +33,7 @@ def check_prerequisites():
     
     required_files = [
         "dataset_generator.py",
+        "quantized_lora.py",
         "lora_adapter_setup.py", 
         "overnight_training.py",
         "evaluate_adapter.py"
@@ -52,7 +51,7 @@ def check_prerequisites():
     # Check if dataset exists, generate if not
     if not os.path.exists("renewable_energy_dataset.json"):
         print("📊 Dataset not found. Generating...")
-        if not run_command("python3 dataset_generator.py", "Dataset generation"):
+        if not run_command(["dataset_generator.py"], "Dataset generation"):
             return False
     
     print("✅ All prerequisites satisfied")
@@ -74,7 +73,7 @@ def main():
         sys.exit(1)
     
     # Setup LoRA adapter
-    if not run_command("python3 lora_adapter_setup.py", "LoRA adapter setup"):
+    if not run_command(["lora_adapter_setup.py"], "LoRA adapter setup"):
         print("❌ LoRA setup failed. Exiting.")
         sys.exit(1)
     
@@ -90,10 +89,10 @@ def main():
     if response.lower() in ['y', 'yes']:
         print("🌙 Starting overnight training...")
         print("💡 Tip: You can monitor progress in another terminal with:")
-        print("   tail -f overnight_logs/runs/*/events.out.tfevents.*")
+        print("   tail -f overnight_logs/*.jsonl")
         
         # Start training (this will run for hours)
-        if not run_command("python3 overnight_training.py", "Overnight LoRA training"):
+        if not run_command(["overnight_training.py"], "Overnight LoRA training"):
             print("❌ Training failed. Check logs for details.")
             sys.exit(1)
         
@@ -108,7 +107,7 @@ def main():
     
     # Check if trained adapter exists
     if os.path.exists("./overnight_trained_adapter"):
-        if not run_command("python3 evaluate_adapter.py", "Adapter evaluation"):
+        if not run_command(["evaluate_adapter.py"], "Adapter evaluation"):
             print("❌ Evaluation failed. Check if adapter was trained properly.")
         else:
             print("\n✅ Task 2.3 completed: Adapter evaluated")

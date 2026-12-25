@@ -10,57 +10,53 @@ import transformers
 from packaging import version
 assert version.parse(transformers.__version__) >= version.parse("4.8.0"), "This script requires transformers >= 4.8.0"
 import os
-from transformers import (
-    AutoModelForCausalLM,
-    AutoTokenizer,
-    pipeline
-)
 from peft import PeftModel
+import argparse
+from contextlib import nullcontext
 import numpy as np
 from typing import List, Dict
-import time
+
+from quantized_lora import (
+    DEFAULT_MODEL,
+    QuantizedLoraConfig,
+    add_model_arguments,
+    load_base_model,
+    load_tokenizer,
+)
 
 class AdapterEvaluator:
-    def __init__(self, base_model_name: str = "TinyLlama/TinyLlama-1.1B-Chat-v1.0"):
+    def __init__(self, base_model_name: str = DEFAULT_MODEL, quantization: str = "nf4"):
+        self.config = QuantizedLoraConfig(model_name=base_model_name, quantization=quantization)
         self.base_model_name = base_model_name
-        self.base_model = None
-        self.fine_tuned_model = None
+        self.model = None
         self.tokenizer = None
         
     def load_models(self, adapter_path: str = "./overnight_trained_adapter"):
-        """Load both base and fine-tuned models for comparison."""
+        """Load the base model once, with the trained adapter attached.
+        
+        PEFT inserts the adapter into the base model itself, so base-model
+        numbers come from the same object with the adapter switched off.
+        """
+        if not os.path.exists(os.path.join(adapter_path, "adapter_config.json")):
+            raise FileNotFoundError(
+                f"No trained adapter at {adapter_path}. Run overnight_training.py first."
+            )
         print("🔄 Loading models for evaluation...")
-        
-        # Load tokenizer
-        self.tokenizer = AutoTokenizer.from_pretrained(self.base_model_name)
-        if self.tokenizer.pad_token is None:
-            self.tokenizer.pad_token = self.tokenizer.eos_token
+        self.tokenizer = load_tokenizer(self.base_model_name)
+        self.model = PeftModel.from_pretrained(load_base_model(self.config), adapter_path)
+        self.model.eval()
+        print("✅ Models loaded successfully")
             
-        # Load base model
-        print("   Loading base model...")
-        self.base_model = AutoModelForCausalLM.from_pretrained(
-            self.base_model_name,
-            torch_dtype=torch.float32,
-            device_map="cpu",
-            low_cpu_mem_usage=True
-        )
-        
-        # Load fine-tuned model
-        print("   Loading fine-tuned model...")
-        if os.path.exists(adapter_path):
-            self.fine_tuned_model = PeftModel.from_pretrained(self.base_model, adapter_path)
-            print("✅ Models loaded successfully")
-        else:
-            print(f"❌ Adapter not found at {adapter_path}")
-            self.fine_tuned_model = self.base_model
+    def _adapter(self, enabled: bool):
+        return nullcontext() if enabled else self.model.disable_adapter()
             
-    def generate_response(self, model, prompt: str, max_length: int = 200) -> str:
-        """Generate response from a model."""
-        inputs = self.tokenizer.encode(prompt, return_tensors="pt")
+    def generate_response(self, prompt: str, use_adapter: bool, max_length: int = 200) -> str:
+        """Generate a response with or without the trained adapter."""
+        inputs = self.tokenizer(prompt, return_tensors="pt")
         
-        with torch.no_grad():
-            outputs = model.generate(
-                inputs,
+        with torch.no_grad(), self._adapter(use_adapter):
+            outputs = self.model.generate(
+                **inputs,
                 max_length=max_length,
                 num_return_sequences=1,
                 temperature=0.7,
@@ -68,10 +64,8 @@ class AdapterEvaluator:
                 pad_token_id=self.tokenizer.eos_token_id
             )
             
-        response = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
-        # Remove the original prompt from response
-        response = response[len(prompt):].strip()
-        return response
+        new_tokens = outputs[0][inputs["input_ids"].shape[1]:]
+        return self.tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
         
     def evaluate_on_test_questions(self, test_questions: List[str]) -> Dict:
         """Evaluate both models on test questions."""
@@ -90,16 +84,16 @@ class AdapterEvaluator:
             formatted_question = f"Question: {question}\nAnswer:"
             
             # Get base model response
-            base_response = self.generate_response(self.base_model, formatted_question)
+            base_response = self.generate_response(formatted_question, use_adapter=False)
             results["base_model_responses"].append(base_response)
             
             # Get fine-tuned model response
-            ft_response = self.generate_response(self.fine_tuned_model, formatted_question)
+            ft_response = self.generate_response(formatted_question, use_adapter=True)
             results["fine_tuned_responses"].append(ft_response)
             
         return results
         
-    def calculate_perplexity(self, model, text_samples: List[str]) -> float:
+    def calculate_perplexity(self, text_samples: List[str], use_adapter: bool) -> float:
         """Calculate average perplexity on text samples."""
         print("📊 Calculating perplexity...")
         
@@ -108,8 +102,8 @@ class AdapterEvaluator:
         for text in text_samples[:10]:  # Limit to 10 samples for speed
             inputs = self.tokenizer.encode(text, return_tensors="pt", truncation=True, max_length=512)
             
-            with torch.no_grad():
-                outputs = model(inputs, labels=inputs)
+            with torch.no_grad(), self._adapter(use_adapter):
+                outputs = self.model(inputs, labels=inputs)
                 loss = outputs.loss
                 perplexity = torch.exp(loss)
                 perplexities.append(perplexity.item())
@@ -213,6 +207,11 @@ class AdapterEvaluator:
 
 def main():
     """Main evaluation function."""
+    parser = argparse.ArgumentParser(description="Compare the base model with the trained adapter")
+    add_model_arguments(parser)
+    parser.add_argument("--adapter", default="./overnight_trained_adapter")
+    args = parser.parse_args()
+    
     print("🔍 Starting LoRA Adapter Evaluation")
     print("=" * 40)
     
@@ -229,18 +228,18 @@ def main():
     ]
     
     # Initialize evaluator
-    evaluator = AdapterEvaluator()
+    evaluator = AdapterEvaluator(args.model, args.quantization)
     
     # Load models
-    evaluator.load_models()
+    evaluator.load_models(args.adapter)
     
     # Run evaluation
     results = evaluator.evaluate_on_test_questions(test_questions)
     
     # Calculate perplexity
     sample_texts = [f"Question: {q}\nAnswer: Sample answer about renewable energy." for q in test_questions]
-    base_perplexity = evaluator.calculate_perplexity(evaluator.base_model, sample_texts)
-    ft_perplexity = evaluator.calculate_perplexity(evaluator.fine_tuned_model, sample_texts)
+    base_perplexity = evaluator.calculate_perplexity(sample_texts, use_adapter=False)
+    ft_perplexity = evaluator.calculate_perplexity(sample_texts, use_adapter=True)
     
     perplexity_results = {
         "base_model": base_perplexity,

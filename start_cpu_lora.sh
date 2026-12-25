@@ -16,14 +16,11 @@ else
     exit 1
 fi
 
-# Start Jupyter Notebook
-echo "📓 Starting Jupyter Notebook..."
-echo "Available notebooks:"
-echo "  - validate_setup.ipynb         : Validate library installations"
-echo "  - peft_lora_setup.ipynb       : PEFT with transformers setup"
-echo "  - quantization_verification.ipynb : llama-cpp-python verification"
-echo "  - nf4_quantization_test.ipynb : NF-4 quantization testing"
-echo ""
-echo "🌐 Opening Jupyter Notebook in your browser..."
+# Check the quantized LoRA code offline before anything large is loaded
+python3 test_quantized_lora.py || exit 1
 
-jupyter notebook
+echo ""
+echo "Next steps:"
+echo "  python3 run_all_smoke_tests.py            # also tests on TinyLlama (2.2 GB download)"
+echo "  python3 overnight_training.py --max-steps 3   # short trial run"
+echo "  python3 week2_3_workflow.py               # setup, overnight training, evaluation"
